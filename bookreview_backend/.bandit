@@ -1,0 +1,3 @@
+# bandit config placeholder
+[bandit]
+skips = B101

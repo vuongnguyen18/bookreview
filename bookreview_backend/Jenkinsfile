@@ -1,0 +1,91 @@
+pipeline {
+  agent any
+    environment {
+    DOCKER_IMAGE = "dockerhub_user/bookreview:${env.GIT_COMMIT}"
+    DOCKER_IMAGE_PROD = "dockerhub_user/bookreview:prod"
+    SONAR_TOKEN = credentials('sonar-token')
+    DOCKERHUB_CRED = credentials('dockerhub')    // user:pass
+  }
+  stages {
+    stage('Checkout') { steps { checkout scm } }
+    stage('Build') {
+      steps {
+        sh 'docker build -t bookreview:latest .'
+      }
+    }
+    stage('Test') {
+      steps {
+        sh '''
+          python -V || true
+          pip install -r requirements.txt
+          pytest --maxfail=1
+        '''
+      }
+    }
+    stage('CodeQuality') {
+      steps {
+        sh '''
+          sonar-scanner \
+            -Dsonar.projectKey=bookreview \
+            -Dsonar.sources=app \
+            -Dsonar.python.version=3.11 \
+            -Dsonar.host.url=$SONAR_HOST_URL \
+            -Dsonar.login=$SONAR_TOKEN
+        '''
+      }
+    }
+    stage('QualityGate') {
+      steps {
+        timeout(time: 3, unit: 'MINUTES') {
+          waitForQualityGate abortPipeline: true
+        }
+      }
+    }
+    stage('Security') {
+      steps {
+        sh '''
+          pip install bandit
+          bandit -c .bandit -r app || true
+
+          docker build -t ${DOCKER_IMAGE} .
+          trivy image --exit-code 0 --severity MEDIUM,LOW ${DOCKER_IMAGE}
+          trivy image --exit-code 1 --severity CRITICAL,HIGH ${DOCKER_IMAGE}
+        '''
+      }
+    }
+    stage('PushImage') {
+      steps {
+        sh '''
+          echo $DOCKERHUB_CRED_PSW | docker login -u $DOCKERHUB_CRED_USR --password-stdin
+          docker push ${DOCKER_IMAGE}
+        '''
+      }
+    }
+    stage('Deploy:Staging') {
+      steps {
+        sh '''
+          export DATABASE_URL=postgresql+psycopg2://bookuser:bookpass@db:5432/bookdb
+          docker compose up -d --build
+        '''
+      }
+    }
+    stage('Release') {
+      steps {
+        sh '''
+          docker tag ${DOCKER_IMAGE} ${DOCKER_IMAGE_PROD}
+          echo $DOCKERHUB_CRED_PSW | docker login -u $DOCKERHUB_CRED_USR --password-stdin
+          docker push ${DOCKER_IMAGE_PROD}
+        '''
+      }
+    }
+    stage('Monitoring') {
+      steps {
+        sh '''
+          docker compose -f monitoring/docker-compose.monitor.yml up -d
+          # Simple health probe of metrics endpoint
+          curl -sf http://localhost:8000/metrics | head -n 3
+        '''
+      }
+    }
+  }
+}

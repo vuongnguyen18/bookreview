@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+sqlmodel
+databases[sqlite]
+pydantic
+python-jose[cryptography]
+passlib[bcrypt]
+pytest
+httpx
+prometheus-fastapi-instrumentator
+psycopg2-binary
+alembic
+python-multipart
